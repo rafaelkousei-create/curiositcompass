@@ -81,7 +81,18 @@ export const Route = createFileRoute("/")({
 
 type Status = "off" | "waiting" | "listening" | "thinking" | "speaking";
 
-const TRIGGER_METRES = 450;
+/** The distances the "how far" slider can pick, in metres. */
+const RADIUS_STEPS = [250, 500, 1000, 2000, 3000, 5000, 10000];
+const DEFAULT_RADIUS_INDEX = 3;
+
+function formatRadius(metres: number) {
+  return metres >= 1000 ? `${metres / 1000} km` : `${metres} m`;
+}
+
+/** How far you move before the guide looks for a new story: a third of the search distance. */
+function triggerMetres(radius: number) {
+  return Math.min(800, Math.max(120, Math.round(radius / 3)));
+}
 
 // The name shown on screen. Change it here.
 const APP_NAME = "Curiosity Compass";
@@ -128,15 +139,16 @@ function Index() {
   useEffect(() => {
     setExpanded(false);
   }, [story]);
-  const [mode, setMode] = useState<"driving" | "walking">("driving");
+  const [radiusIdx, setRadiusIdx] = useState(DEFAULT_RADIUS_INDEX);
+  const radiusM = RADIUS_STEPS[radiusIdx];
   const [language, setLanguage] = useState<"en" | "el">("en");
   const [prefsLoaded, setPrefsLoaded] = useState(false);
-  const modeRef = useRef<"driving" | "walking">("driving");
+  const radiusRef = useRef(RADIUS_STEPS[DEFAULT_RADIUS_INDEX]);
   const languageRef = useRef<"en" | "el">("en");
   useEffect(() => {
-    modeRef.current = mode;
+    radiusRef.current = radiusM;
     languageRef.current = language;
-  }, [mode, language]);
+  }, [radiusM, language]);
   // Remember settings and the places already heard between visits.
   useEffect(() => {
     try {
@@ -148,8 +160,9 @@ function Index() {
           heardRef.current = items.flatMap((item) => [item.name, ...(item.covered ?? [])]).reverse();
         }
       }
-      const savedMode = localStorage.getItem("compass-mode");
-      if (savedMode === "walking" || savedMode === "driving") setMode(savedMode);
+      const savedRadiusText = localStorage.getItem("compass-radius");
+      const savedRadius = Number(savedRadiusText);
+      if (savedRadiusText !== null && Number.isInteger(savedRadius) && savedRadius >= 0 && savedRadius < RADIUS_STEPS.length) setRadiusIdx(savedRadius);
       const savedLanguage = localStorage.getItem("compass-language");
       if (savedLanguage === "el" || savedLanguage === "en") setLanguage(savedLanguage);
     } catch {
@@ -161,12 +174,12 @@ function Index() {
     if (!prefsLoaded) return;
     try {
       localStorage.setItem("compass-history", JSON.stringify(history));
-      localStorage.setItem("compass-mode", mode);
+      localStorage.setItem("compass-radius", String(radiusIdx));
       localStorage.setItem("compass-language", language);
     } catch {
       /* storage unavailable */
     }
-  }, [history, mode, language, prefsLoaded]);
+  }, [history, radiusIdx, language, prefsLoaded]);
   const [interests, setInterests] = useState<string[]>([]);
   const [interestsLoaded, setInterestsLoaded] = useState(false);
   const interestsRef = useRef<string[]>([]);
@@ -202,13 +215,13 @@ function Index() {
   useEffect(() => {
     if (!coords || !prefsLoaded) return;
     const last = placesPointRef.current;
-    if (last && placesLanguageRef.current === language && distance(last, coords) < 400) return;
+    if (last && placesLanguageRef.current === `${language}-${radiusM}` && distance(last, coords) < 400) return;
     placesPointRef.current = coords;
-    placesLanguageRef.current = language;
-    fetchPlaces({ data: { lat: coords[0], lng: coords[1], language } })
+    placesLanguageRef.current = `${language}-${radiusM}`;
+    fetchPlaces({ data: { lat: coords[0], lng: coords[1], language, radius: radiusM } })
       .then(setPlaces)
       .catch(() => undefined);
-  }, [coords, language, prefsLoaded, fetchPlaces]);
+  }, [coords, language, radiusM, prefsLoaded, fetchPlaces]);
   const recorderRef = useRef<Recorder | null>(null);
   const narrationRef = useRef(true);
 
@@ -261,20 +274,25 @@ function Index() {
       setError(null);
       let delay = 30000;
       try {
-        const result = await fetchStory({
+        const payload = {
           data: {
             lat: point[0],
             lng: point[1],
             heard: heardRef.current,
-            mode: modeRef.current,
+            radius: radiusRef.current,
             language: languageRef.current,
             interests: interestsRef.current,
           },
-        });
+        };
+        let result = await fetchStory(payload);
+        // Pressing Next should never need a second press: try once more if nothing came back.
+        if (force && run === runIdRef.current && !(result.found && result.story)) {
+          result = await fetchStory(payload);
+        }
         if (run !== runIdRef.current) return;
         if (!runningRef.current && !force) return;
         if (!result.found || !result.story) {
-          if (force) setError("That's everything nearby for now. Keep moving and press Next again later.");
+          if (force) setError(`Nothing new within ${formatRadius(radiusRef.current)}. Move on, or raise the search distance in the menu.`);
           setStatus(runningRef.current ? "listening" : "off");
           return;
         }
@@ -337,7 +355,7 @@ function Index() {
             lat: point[0],
             lng: point[1],
             description: text,
-            mode: modeRef.current,
+            radius: radiusRef.current,
             language: languageRef.current,
             interests: interestsRef.current,
           },
@@ -350,6 +368,7 @@ function Index() {
         setStory(result);
         setHistory((prev) => [result, ...prev].slice(0, 30));
         setAsk("");
+        setAsking(false);
         await narrate(`${result.headline}. ${result.distanceHint}. ${result.story}`);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Something went wrong");
@@ -432,7 +451,7 @@ function Index() {
           lat: point[0],
           lng: point[1],
           heard: heardRef.current,
-          mode: modeRef.current,
+          radius: radiusRef.current,
           language: languageRef.current,
           interests: interestsRef.current,
         },
@@ -445,6 +464,7 @@ function Index() {
       heardRef.current = [...heardRef.current, result.name, ...(result.covered ?? [])].slice(-100);
       setStory(result);
       setHistory((prev) => [result, ...prev].slice(0, 30));
+      setAsking(false);
       await narrate(`${result.headline}. ${result.distanceHint}. ${result.story}`);
     } catch (err) {
       if (run === runIdRef.current) setError(err instanceof Error ? err.message : "Something went wrong");
@@ -477,7 +497,7 @@ function Index() {
         if (!runningRef.current) return;
         setStatus((prev) => (prev === "waiting" ? "listening" : prev));
         const last = lastPointRef.current;
-        if (!last || distance(last, point) > (modeRef.current === "walking" ? 120 : TRIGGER_METRES)) void runStory(point);
+        if (!last || distance(last, point) > triggerMetres(radiusRef.current)) void runStory(point);
       },
       (err) => {
         setError(
@@ -695,20 +715,26 @@ function Index() {
               </div>
 
               <div className="space-y-2">
-                <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Mode</p>
-                <div className="grid grid-cols-2 gap-2">
-                  {(["driving", "walking"] as const).map((value) => (
-                    <button
-                      key={value}
-                      onClick={() => setMode(value)}
-                      className={`flex min-h-11 items-center justify-center rounded-md border px-3 font-medium ${
-                        mode === value ? "border-primary bg-primary text-primary-foreground" : "border-border"
-                      }`}
-                    >
-                      {value === "driving" ? "Driving" : "Walking"}
-                    </button>
-                  ))}
+                <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                  Search distance · {formatRadius(radiusM)}
+                </p>
+                <input
+                  type="range"
+                  min={0}
+                  max={RADIUS_STEPS.length - 1}
+                  step={1}
+                  value={radiusIdx}
+                  onChange={(event) => setRadiusIdx(Number(event.target.value))}
+                  aria-label="How far away the guide looks for stories"
+                  className="h-11 w-full accent-primary"
+                />
+                <div className="flex justify-between text-xs text-muted-foreground">
+                  <span>Close · 250 m</span>
+                  <span>Far · 10 km</span>
                 </div>
+                <p className="text-xs text-muted-foreground">
+                  A larger distance lets the guide tell you about places that are farther away.
+                </p>
                 <p className="pt-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
                   Language
                 </p>
@@ -917,7 +943,7 @@ function Index() {
                     rel="noreferrer"
                     className="inline-flex min-h-11 items-center gap-1 text-muted-foreground underline"
                   >
-                    Wikipedia <ExternalLink className="size-3.5" />
+                    {story.url.includes("wikipedia.org") ? "Wikipedia" : "Source"} <ExternalLink className="size-3.5" />
                   </a>
                 ) : null}
               </div>

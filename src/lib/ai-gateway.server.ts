@@ -81,3 +81,67 @@ export async function generateStructuredText(options: {
   };
   return data.choices?.[0]?.message?.content ?? "{}";
 }
+
+
+/** Searches the web (OpenAI's built-in web search) and returns plain research notes with their sources. */
+export async function researchWeb(options: { question: string; where: string }) {
+  try {
+    const key = requireOpenAiKey();
+    const response = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST",
+      headers: { "content-type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model: process.env["OPENAI_SEARCH_MODEL"] || "gpt-4.1-mini",
+        tools: [{ type: "web_search_preview", search_context_size: "medium" }],
+        instructions: [
+          "You are a research assistant. The person is at the given coordinates and describes something they",
+          "see or asks a question. Use web search to find out what it is (use maps, encyclopedias, official and",
+          "reputable sources) and gather concrete, verifiable facts: dates, sizes, owners, purpose, history, how",
+          "it works, numbers. Reply in English with short plain notes: first the most likely identification and",
+          "where it is, then 8 to 15 factual bullet points, each ending with the source site in brackets.",
+          "Never praise or promote. If you cannot identify it, say what it most likely is and give facts about",
+          "that kind of thing.",
+        ].join(" "),
+        input: `Position: ${options.where}\nThe person says: ${options.question}`,
+      }),
+      signal: AbortSignal.timeout(25000),
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      console.error(`Web research failed [${response.status}]: ${detail}`);
+      return null;
+    }
+    const data = (await response.json()) as {
+      output?: {
+        type?: string;
+        content?: { type?: string; text?: string; annotations?: { type?: string; url?: string; title?: string }[] }[];
+      }[];
+    };
+    let text = "";
+    const sources: { title: string; url: string }[] = [];
+    for (const item of data.output ?? []) {
+      if (item.type !== "message") continue;
+      for (const part of item.content ?? []) {
+        if (part.type !== "output_text") continue;
+        text += part.text ?? "";
+        for (const note of part.annotations ?? []) {
+          if (note.type !== "url_citation" || !note.url) continue;
+          let url = note.url;
+          try {
+            const parsed = new URL(url);
+            parsed.searchParams.delete("utm_source");
+            url = parsed.toString();
+          } catch {
+            /* keep the link as it is */
+          }
+          if (!sources.some((s) => s.url === url)) sources.push({ title: note.title ?? url, url });
+        }
+      }
+    }
+    text = text.trim();
+    return text ? { text: text.slice(0, 6000), sources: sources.slice(0, 6) } : null;
+  } catch (error) {
+    console.error("Web research failed:", error);
+    return null;
+  }
+}
