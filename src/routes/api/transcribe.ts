@@ -17,7 +17,7 @@ export const Route = createFileRoute("/api/transcribe")({
       POST: async ({ request }) => {
         const form = await request.formData().catch(() => null);
         const file = form?.get("file");
-        if (!(file instanceof File) || file.size < 2048) {
+        if (!(file instanceof File) || file.size < 1000) {
           return new Response("That recording was empty — please try again.", { status: 400 });
         }
         if (file.size > MAX_BYTES) {
@@ -31,7 +31,7 @@ export const Route = createFileRoute("/api/transcribe")({
         for (const attempt of ATTEMPTS) {
           const upstream = new FormData();
           upstream.append("model", attempt.model);
-          upstream.append("file", file, "recording.wav");
+          upstream.append("file", file, file.name || "recording.webm");
           if (attempt.stream) upstream.append("stream", "true");
 
           let response: Response;
