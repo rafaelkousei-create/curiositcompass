@@ -52,6 +52,7 @@ export async function startRecording(): Promise<Recorder> {
     window.AudioContext ??
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const ctx = new AudioCtx();
+  await ctx.resume().catch(() => {});
   const source = ctx.createMediaStreamSource(stream);
   const node = ctx.createScriptProcessor(4096, 1, 1);
   const chunks: Float32Array[] = [];
@@ -71,6 +72,18 @@ export async function startRecording(): Promise<Recorder> {
   return {
     stop: async () => {
       teardown();
+      const frames = chunks.reduce((sum, c) => sum + c.length, 0);
+      const seconds = frames / ctx.sampleRate;
+      let peak = 0;
+      for (const c of chunks) for (let i = 0; i < c.length; i += 16) peak = Math.max(peak, Math.abs(c[i]));
+      if (seconds < 0.6) {
+        await ctx.close().catch(() => {});
+        throw new Error("That was too short. Tap the microphone, speak, then tap the red button.");
+      }
+      if (peak < 0.003) {
+        await ctx.close().catch(() => {});
+        throw new Error("I couldn't hear anything. Check that the microphone is allowed and not muted.");
+      }
       const blob = encodeWav(chunks, ctx.sampleRate);
       await ctx.close().catch(() => {});
       return blob;
@@ -99,7 +112,13 @@ export async function transcribe(blob: Blob): Promise<string> {
       throw new Error("The voice service is busy or out of credit. Try again shortly.");
     }
     if (detail && !detail.trim().startsWith("{")) throw new Error(detail);
-    throw new Error(`Could not turn your voice into text (error ${res.status}).`);
+    let reason = "";
+    try {
+      reason = (JSON.parse(detail) as { error?: { message?: string } }).error?.message ?? "";
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(`Could not turn your voice into text (error ${res.status})${reason ? `: ${reason}` : "."}`);
   }
 
   // Some responses come back as plain JSON instead of a stream.

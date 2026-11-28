@@ -416,7 +416,7 @@ function Index() {
       recorderRef.current = await startRecording();
       setRecording(true);
     } catch {
-      setError("Microphone access is needed to describe what you see.");
+      setError("Microphone access is needed to ask by voice.");
     }
   }, [runDescribed]);
 
@@ -952,7 +952,7 @@ function Index() {
             <div className="pb-3">
               <p className="font-display text-lg font-semibold">Every place has a story.</p>
               <p className="mt-1 text-sm text-muted-foreground">
-                Start the guide, or ask about a place below.
+                Start the guide, or ask anything below.
               </p>
             </div>
           )}
@@ -1075,7 +1075,7 @@ function Index() {
             <input
               value={ask}
               onChange={(event) => setAsk(event.target.value)}
-              placeholder={recording ? "Listening… tap the red button to finish" : "Ask about a place…"}
+              placeholder={recording ? "Listening… tap the red button to finish" : "Ask anything…"}
               maxLength={400}
               disabled={asking || recording}
               className="h-12 min-w-0 flex-1 rounded-full border border-border bg-background px-4 text-base disabled:opacity-60"
