@@ -141,7 +141,7 @@ function Index() {
   }, [story]);
   const [radiusIdx, setRadiusIdx] = useState(DEFAULT_RADIUS_INDEX);
   const radiusM = RADIUS_STEPS[radiusIdx];
-  const [language, setLanguage] = useState<"en" | "el">("en");
+  const language: "en" | "el" = "en";
   const [prefsLoaded, setPrefsLoaded] = useState(false);
   const radiusRef = useRef(RADIUS_STEPS[DEFAULT_RADIUS_INDEX]);
   const languageRef = useRef<"en" | "el">("en");
@@ -163,8 +163,6 @@ function Index() {
       const savedRadiusText = localStorage.getItem("compass-radius");
       const savedRadius = Number(savedRadiusText);
       if (savedRadiusText !== null && Number.isInteger(savedRadius) && savedRadius >= 0 && savedRadius < RADIUS_STEPS.length) setRadiusIdx(savedRadius);
-      const savedLanguage = localStorage.getItem("compass-language");
-      if (savedLanguage === "el" || savedLanguage === "en") setLanguage(savedLanguage);
     } catch {
       /* storage unavailable */
     }
@@ -175,7 +173,6 @@ function Index() {
     try {
       localStorage.setItem("compass-history", JSON.stringify(history));
       localStorage.setItem("compass-radius", String(radiusIdx));
-      localStorage.setItem("compass-language", language);
     } catch {
       /* storage unavailable */
     }
@@ -735,22 +732,6 @@ function Index() {
                 <p className="text-xs text-muted-foreground">
                   A larger distance lets the guide tell you about places that are farther away.
                 </p>
-                <p className="pt-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                  Language
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  {(["en", "el"] as const).map((value) => (
-                    <button
-                      key={value}
-                      onClick={() => setLanguage(value)}
-                      className={`flex min-h-11 items-center justify-center rounded-md border px-3 font-medium ${
-                        language === value ? "border-primary bg-primary text-primary-foreground" : "border-border"
-                      }`}
-                    >
-                      {value === "en" ? "English" : "Ελληνικά"}
-                    </button>
-                  ))}
-                </div>
               </div>
               <div className="space-y-2">
                 <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Interests</p>
