@@ -1,122 +1,124 @@
-/** Streams narration audio from /api/speech and plays it as it arrives. */
-let shared: AudioContext | null = null;
+/** Reads stories aloud with the phone's own built-in voice (no cost, no internet needed for the voice). */
 
-function getCtx(): AudioContext {
-  if (!shared || shared.state === "closed") {
-    const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    shared = new AudioCtx({ sampleRate: 24000 });
-  }
-  return shared;
+// Chrome can drop an utterance before it finishes if nothing holds on to it, so keep them here.
+const alive = new Set<SpeechSynthesisUtterance>();
+
+function synth(): SpeechSynthesis | null {
+  return typeof window !== "undefined" && "speechSynthesis" in window ? window.speechSynthesis : null;
 }
 
-/** Call from a tap handler so the browser allows later automatic playback. */
+/** Call from a tap handler so the browser allows later automatic speech (needed on iPhone). */
 export function unlockAudio() {
-  const ctx = getCtx();
-  if (ctx.state === "suspended") void ctx.resume().catch(() => {});
-  const src = ctx.createBufferSource();
-  src.buffer = ctx.createBuffer(1, 1, 24000);
-  src.connect(ctx.destination);
-  src.start();
+  const s = synth();
+  if (!s) return;
+  try {
+    const utterance = new SpeechSynthesisUtterance(" ");
+    utterance.volume = 0;
+    s.speak(utterance);
+  } catch {
+    /* not supported */
+  }
 }
 
 export function pauseAudio() {
-  if (shared && shared.state === "running") void shared.suspend().catch(() => {});
+  synth()?.pause();
 }
 
 export function resumeAudio() {
-  if (shared && shared.state === "suspended") void shared.resume().catch(() => {});
+  synth()?.resume();
+}
+
+/** Waits (up to one second) for the phone to list its voices. */
+function voicesReady(s: SpeechSynthesis): Promise<void> {
+  if (s.getVoices().length > 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = () => {
+      s.removeEventListener("voiceschanged", finish);
+      resolve();
+    };
+    s.addEventListener("voiceschanged", finish);
+    setTimeout(finish, 1000);
+  });
+}
+
+/** Picks the nicest English voice the phone has. */
+function pickVoice(s: SpeechSynthesis): SpeechSynthesisVoice | null {
+  const english = s.getVoices().filter((voice) => voice.lang.toLowerCase().startsWith("en"));
+  if (english.length === 0) return null;
+  const score = (voice: SpeechSynthesisVoice) => {
+    const name = voice.name.toLowerCase();
+    let points = 0;
+    if (/premium|enhanced|natural|neural/.test(name)) points += 4;
+    if (/samantha|daniel|karen|moira|serena|google (us|uk) english|aria|jenny|guy/.test(name)) points += 2;
+    if (voice.localService) points += 1;
+    if (voice.lang === "en-US" || voice.lang === "en-GB") points += 1;
+    return points;
+  };
+  return [...english].sort((a, b) => score(b) - score(a))[0] ?? null;
+}
+
+/** Cuts text into short pieces at sentence ends; long utterances can stop early on some phones. */
+function pieces(text: string, max = 220): string[] {
+  const sentences = text.match(/[^.!?;]+[.!?;]*\s*/g) ?? [text];
+  const parts: string[] = [];
+  let current = "";
+  for (const sentence of sentences) {
+    if (current && current.length + sentence.length > max) {
+      parts.push(current.trim());
+      current = "";
+    }
+    current += sentence;
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts.length > 0 ? parts : [text];
 }
 
 export async function speak(text: string, signal?: AbortSignal): Promise<void> {
-  const ctx = getCtx();
-  await ctx.resume().catch(() => {});
-  const out = ctx.createGain();
-  out.connect(ctx.destination);
-  // Cut off any already-scheduled audio the instant narration is cancelled.
-  signal?.addEventListener("abort", () => {
-    out.disconnect();
-  });
+  const s = synth();
+  if (!s) throw new Error("This phone can't read text aloud.");
+  await voicesReady(s);
   if (signal?.aborted) return;
+  const voice = pickVoice(s);
+  const parts = pieces(text);
 
-  let playhead = 0;
-  let pending = new Uint8Array(0);
-  let lastEnd = 0;
+  await new Promise<void>((resolve, reject) => {
+    let index = 0;
+    let finished = false;
+    const finish = (error?: Error) => {
+      if (finished) return;
+      finished = true;
+      signal?.removeEventListener("abort", onAbort);
+      if (error) reject(error);
+      else resolve();
+    };
+    const onAbort = () => {
+      s.cancel();
+      finish();
+    };
+    signal?.addEventListener("abort", onAbort);
 
-  const playChunk = (incoming: Uint8Array) => {
-    const bytes = new Uint8Array(pending.length + incoming.length);
-    bytes.set(pending);
-    bytes.set(incoming, pending.length);
-    const usable = bytes.length - (bytes.length % 2);
-    pending = bytes.slice(usable);
-    if (usable === 0) return;
-    const samples = new Int16Array(bytes.buffer, 0, usable / 2);
-    const floats = Float32Array.from(samples, (s) => s / 32768);
-    const buffer = ctx.createBuffer(1, floats.length, 24000);
-    buffer.copyToChannel(floats, 0);
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    source.connect(out);
-    if (playhead === 0) playhead = ctx.currentTime + 0.08;
-    else playhead = Math.max(playhead, ctx.currentTime);
-    source.start(playhead);
-    playhead += buffer.duration;
-    lastEnd = playhead;
-  };
-
-  try {
-    const res = await fetch("/api/speech", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
-      signal: signal ?? null,
-    });
-    if (!res.ok || !res.body) throw new Error(`Narration failed (${res.status})`);
-
-    const reader = (
-      res.body as unknown as { pipeThrough: (t: TextDecoderStream) => ReadableStream<string> }
-    )
-      .pipeThrough(new TextDecoderStream())
-      .getReader();
-    let buffer = "";
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += value;
-      let index: number;
-      while ((index = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, index).trim();
-        buffer = buffer.slice(index + 1);
-        if (!line.startsWith("data:")) continue;
-        const data = line.slice(5).trim();
-        if (!data) continue;
-        let payload: { type?: string; audio?: string };
-        try {
-          payload = JSON.parse(data);
-        } catch {
-          continue;
-        }
-        if (payload.type !== "speech.audio.delta" || !payload.audio) continue;
-        const binary = atob(payload.audio);
-        const chunk = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) chunk[i] = binary.charCodeAt(i);
-        playChunk(chunk);
+    const next = () => {
+      if (finished) return;
+      if (index >= parts.length) return finish();
+      const utterance = new SpeechSynthesisUtterance(parts[index++]);
+      if (voice) {
+        utterance.voice = voice;
+        utterance.lang = voice.lang;
+      } else {
+        utterance.lang = "en-US";
       }
-    }
-
-    // Wait until scheduled audio has played (paused time doesn't count).
-    await new Promise<void>((resolve) => {
-      const timer = setInterval(() => {
-        if (signal?.aborted || ctx.currentTime >= lastEnd + 0.1) {
-          clearInterval(timer);
-          resolve();
-        }
-      }, 150);
-    });
-  } catch (error) {
-    // Skipping or stopping narration aborts the request on purpose — not an error.
-    if (signal?.aborted || (error as { name?: string } | null)?.name === "AbortError") return;
-    throw error;
-  } finally {
-    out.disconnect();
-  }
+      alive.add(utterance);
+      utterance.onend = () => {
+        alive.delete(utterance);
+        next();
+      };
+      utterance.onerror = (event) => {
+        alive.delete(utterance);
+        if (event.error === "canceled" || event.error === "interrupted") return finish();
+        finish(new Error("The phone's voice could not speak this. Check the phone's text-to-speech settings."));
+      };
+      s.speak(utterance);
+    };
+    next();
+  });
 }
