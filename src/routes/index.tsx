@@ -24,6 +24,8 @@ import {
 import { AccountPanel } from "@/components/AccountPanel";
 import { AuthGate, type Account } from "@/components/AuthGate";
 import { LandmarkMap } from "@/components/LandmarkMap";
+import { pickAd } from "@/lib/ads";
+import { getSupabase } from "@/lib/supabase";
 import {
   Sheet,
   SheetContent,
@@ -264,6 +266,62 @@ function CompassApp({ account }: { account: Account }) {
     }
   }, []);
 
+  // Spoken Premium messages for free accounts: one short message after about 4 stories.
+  const [adText, setAdText] = useState<string | null>(null);
+  const planRef = useRef<string | null>(null);
+  const adPointsRef = useRef(0);
+  const lastAdAtRef = useRef(Date.now());
+  useEffect(() => {
+    try {
+      adPointsRef.current = Number(localStorage.getItem("compass-ad-points")) || 0;
+    } catch {
+      /* storage unavailable */
+    }
+  }, []);
+  useEffect(() => {
+    let active = true;
+    getSupabase()
+      ?.rpc("my_usage")
+      .then(({ data, error }) => {
+        if (active && !error && data) planRef.current = (data as { plan?: string }).plan ?? null;
+      });
+    return () => {
+      active = false;
+    };
+  }, [account.email]);
+
+  /** A story counts 1 point and an "I am curious" story counts 2. At 4 points a free account hears one short message. */
+  const playAdIfDue = useCallback(async (earned: number) => {
+    adPointsRef.current += earned;
+    try {
+      localStorage.setItem("compass-ad-points", String(adPointsRef.current));
+    } catch {
+      /* storage unavailable */
+    }
+    if (planRef.current !== "free" || !narrationRef.current) return;
+    if (adPointsRef.current < 4 || Date.now() - lastAdAtRef.current < 5 * 60 * 1000) return;
+    adPointsRef.current = 0;
+    lastAdAtRef.current = Date.now();
+    try {
+      localStorage.setItem("compass-ad-points", "0");
+    } catch {
+      /* storage unavailable */
+    }
+    const text = pickAd();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setAdText(text);
+    setStatus("speaking");
+    try {
+      await speak(text, controller.signal);
+    } catch {
+      /* a message that cannot play is simply skipped */
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+      setAdText(null);
+    }
+  }, []);
+
   const runStory = useCallback(
     async (point: [number, number], force = false) => {
       if (force) {
@@ -308,6 +366,7 @@ function CompassApp({ account }: { account: Account }) {
         setStory(result);
         setHistory((prev) => [result, ...prev].slice(0, 30));
         await narrate(`${result.headline}. ${result.distanceHint}. ${result.story}`);
+        if (run === runIdRef.current && runningRef.current) await playAdIfDue(1);
         delay = 1500;
       } catch (err) {
         if (run !== runIdRef.current) return;
@@ -476,6 +535,7 @@ function CompassApp({ account }: { account: Account }) {
       setHistory((prev) => [result, ...prev].slice(0, 30));
       setAsking(false);
       await narrate(`${result.headline}. ${result.distanceHint}. ${result.story}`);
+      if (run === runIdRef.current) await playAdIfDue(2);
     } catch (err) {
       if (run === runIdRef.current) setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
@@ -882,6 +942,15 @@ function CompassApp({ account }: { account: Account }) {
 
         {/* Scrolling area: the story, nearby places and history. */}
         <div ref={scrollRef} style={sheetH === null ? undefined : { height: sheetH, flex: "none", maxHeight: "70dvh" }} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 sm:px-5">
+          {adText ? (
+            <div className="mb-3 rounded-md border border-border bg-muted/50 p-3">
+              <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                A short message from Curiosity Compass
+              </p>
+              <p className="pt-1 text-sm">{adText}</p>
+              <p className="pt-1 text-xs text-muted-foreground">Press Next to skip.</p>
+            </div>
+          ) : null}
           {story ? (
             <div className="pb-3">
               <div className="flex gap-3">
