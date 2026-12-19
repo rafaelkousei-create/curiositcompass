@@ -1,6 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
+import { consumeUsage } from "./account.server";
+
 import { generateStructuredText, researchWeb } from "./ai-gateway.server";
 
 const Input = z.object({
