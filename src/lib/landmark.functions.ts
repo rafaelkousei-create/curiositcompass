@@ -7,6 +7,7 @@ const Input = z.object({
   lat: z.number(),
   lng: z.number(),
   heard: z.array(z.string()).max(100).default([]),
+  accessToken: z.string().min(20).max(4000),
   radius: z.number().min(100).max(10000).default(2000),
   language: z.enum(["en", "el"]).default("en"),
   interests: z.array(z.string().max(30)).max(8).default([]),
@@ -471,6 +472,7 @@ async function wikipediaLong(title: string, lang: string): Promise<string> {
 export const getNearbyStory = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => Input.parse(input))
   .handler(async ({ data }): Promise<LandmarkStory> => {
+    await consumeUsage(data.accessToken, "story");
     const listener =
       "who is on the move and may not be able to look at a screen.";
 
@@ -574,6 +576,7 @@ const DescribeInput = z.object({
   lat: z.number(),
   lng: z.number(),
   description: z.string().min(2).max(400),
+  accessToken: z.string().min(20).max(4000),
   radius: z.number().min(100).max(10000).default(2000),
   language: z.enum(["en", "el"]).default("en"),
   interests: z.array(z.string().max(30)).max(8).default([]),
@@ -582,6 +585,7 @@ const DescribeInput = z.object({
 export const describeNearby = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => DescribeInput.parse(input))
   .handler(async ({ data }): Promise<LandmarkStory> => {
+    await consumeUsage(data.accessToken, "ask");
     // Everything around the person: Wikipedia articles plus anything on the map.
     const askRadius = Math.min(Math.max(data.radius, 1000), 10000);
     const [wiki, wikiEn, osm, research] = await Promise.all([
@@ -709,6 +713,7 @@ const LONG_RULES = [
 export const getCuriousStory = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => Input.parse(input))
   .handler(async ({ data }): Promise<LandmarkStory> => {
+    await consumeUsage(data.accessToken, "curious");
     const model = process.env["OPENAI_STORY_MODEL"] || "gpt-4.1";
     const told = data.heard.length ? data.heard.join("; ") : "(nothing yet)";
     const listener =

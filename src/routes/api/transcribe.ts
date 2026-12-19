@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { verifyUser } from "@/lib/account.server";
 import { requireOpenAiKey } from "@/lib/ai-gateway.server";
 
 const MAX_BYTES = 12 * 1024 * 1024;
@@ -15,6 +16,11 @@ export const Route = createFileRoute("/api/transcribe")({
   server: {
     handlers: {
       POST: async ({ request }) => {
+        try {
+          await verifyUser(request.headers.get("authorization")?.replace(/^Bearer\s+/i, ""));
+        } catch (error) {
+          return new Response(error instanceof Error ? error.message : "Please sign in.", { status: 401 });
+        }
         const form = await request.formData().catch(() => null);
         const file = form?.get("file");
         if (!(file instanceof File) || file.size < 1000) {

@@ -21,6 +21,8 @@ import {
   VolumeX,
 } from "lucide-react";
 
+import { AccountPanel } from "@/components/AccountPanel";
+import { AuthGate, type Account } from "@/components/AuthGate";
 import { LandmarkMap } from "@/components/LandmarkMap";
 import {
   Sheet,
@@ -116,6 +118,14 @@ function distance(a: [number, number], b: [number, number]) {
 }
 
 function Index() {
+  return <AuthGate>{(account) => <CompassApp account={account} />}</AuthGate>;
+}
+
+function CompassApp({ account }: { account: Account }) {
+  const tokenRef = useRef(account.token);
+  useEffect(() => {
+    tokenRef.current = account.token;
+  }, [account.token]);
   const fetchStory = useServerFn(getNearbyStory);
   const fetchDescribed = useServerFn(describeNearby);
   const fetchCurious = useServerFn(getCuriousStory);
@@ -278,6 +288,7 @@ function Index() {
             heard: heardRef.current,
             radius: radiusRef.current,
             language: languageRef.current,
+            accessToken: tokenRef.current,
             interests: interestsRef.current,
           },
         };
@@ -354,6 +365,7 @@ function Index() {
             description: text,
             radius: radiusRef.current,
             language: languageRef.current,
+            accessToken: tokenRef.current,
             interests: interestsRef.current,
           },
         });
@@ -387,7 +399,7 @@ function Index() {
       try {
         const blob = await recorder.stop();
         setAsking(true);
-        const text = await transcribe(blob);
+        const text = await transcribe(blob, tokenRef.current);
         setAsking(false);
         if (!text) {
           setError("I didn't catch that — try again.");
@@ -450,6 +462,7 @@ function Index() {
           heard: heardRef.current,
           radius: radiusRef.current,
           language: languageRef.current,
+          accessToken: tokenRef.current,
           interests: interestsRef.current,
         },
       });
@@ -733,6 +746,7 @@ function Index() {
                   A larger distance lets the guide tell you about places that are farther away.
                 </p>
               </div>
+              <AccountPanel open={menuOpen} email={account.email} onSignOut={account.signOut} />
               <div className="space-y-2">
                 <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Interests</p>
                 <p className="text-xs text-muted-foreground">Pick what you enjoy. Leave empty for everything.</p>

@@ -65,15 +65,20 @@ function fileNameFor(type: string) {
 }
 
 /** Uploads a recording and returns the transcript text. */
-export async function transcribe(blob: Blob): Promise<string> {
+export async function transcribe(blob: Blob, accessToken?: string): Promise<string> {
   if (blob.size < 1000) throw new Error(TOO_SHORT);
 
   const form = new FormData();
   form.append("file", blob, fileNameFor(blob.type));
 
-  const res = await fetch("/api/transcribe", { method: "POST", body: form });
+  const res = await fetch("/api/transcribe", {
+    method: "POST",
+    body: form,
+    headers: accessToken ? { Authorization: "Bearer " + accessToken } : undefined,
+  });
   if (!res.ok || !res.body) {
     const detail = await res.text().catch(() => "");
+    if (res.status === 401 && detail) throw new Error(detail);
     if (res.status === 401 || res.status === 403) {
       throw new Error("The voice service rejected the key. Check OPENAI_API_KEY.");
     }
